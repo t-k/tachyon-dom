@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRouteManifest, matchRoute, renderHead, renderRoute, type RouteDefinition } from "../src/router";
+import {
+  cacheControl,
+  createRouteManifest,
+  json,
+  matchRoute,
+  redirect,
+  renderHead,
+  renderRoute,
+  renderRouteStream,
+  withCacheHeaders,
+  type RouteDefinition,
+} from "../src/router";
 
 describe("server router", () => {
   afterEach(() => {
@@ -208,5 +219,110 @@ describe("server router", () => {
     ).toBe(
       `<title>&lt;Admin&gt;</title><meta name="description" content="&quot;quoted&quot;"><script src="/app.js" type="module"></script>`,
     );
+  });
+
+  it("formats cacheControl and withCacheHeaders directives across modes, boundaries, and invalid seconds", () => {
+    expect(cacheControl({ mode: "no-store", maxAge: 60 }).get("cache-control")).toBe("no-store");
+    expect(cacheControl({}).get("cache-control")).toBe("private");
+
+    const full = cacheControl({
+      mode: "public",
+      maxAge: 60.9,
+      sharedMaxAge: 0,
+      staleWhileRevalidate: 30.7,
+      staleIfError: 120,
+      immutable: true,
+      tags: ["posts", "home"],
+    });
+    expect(full.get("cache-control")).toBe(
+      "public, max-age=60, s-maxage=0, stale-while-revalidate=30, stale-if-error=120, immutable",
+    );
+    expect(full.get("cache-tag")).toBe("posts,home");
+
+    const invalid = cacheControl({
+      mode: "private",
+      maxAge: -1,
+      sharedMaxAge: Number.NaN,
+      staleWhileRevalidate: Number.POSITIVE_INFINITY,
+      staleIfError: -0.5,
+      tags: [],
+    });
+    expect(invalid.get("cache-control")).toBe("private");
+    expect(invalid.get("cache-tag")).toBeNull();
+
+    const base = new Response("ok", { status: 201, statusText: "Created", headers: { "x-custom": "1" } });
+    const cached = withCacheHeaders(base, { mode: "public", maxAge: 10, tags: ["v1"] });
+    expect(cached.status).toBe(201);
+    expect(cached.headers.get("x-custom")).toBe("1");
+    expect(cached.headers.get("cache-control")).toBe("public, max-age=10");
+    expect(cached.headers.get("cache-tag")).toBe("v1");
+  });
+
+  it("picks the nearest child error boundary and handles HEAD, 204, custom redirect/json status, and stream pass-through", async () => {
+    // Both parent and child define error boundaries: child must win (nearest).
+    const nestedError = await renderRoute(
+      [
+        {
+          id: "parent",
+          path: "/parent",
+          error: () => "<h1>Parent</h1>",
+          render: ({ outlet }) => `<main>${outlet}</main>`,
+          children: [
+            {
+              id: "child",
+              path: "child",
+              error: () => "<h1>Child</h1>",
+              loader: () => {
+                throw new Error("boom");
+              },
+              render: () => "never",
+            },
+          ],
+        },
+      ],
+      "https://example.com/parent/child",
+    );
+    expect(nestedError.ok && nestedError.value.html).toBe("<h1>Child</h1>");
+
+    // Custom redirect and json status codes.
+    const redir = redirect("/next", { status: 307 });
+    expect(redir.status).toBe(307);
+    const created = json({ ok: true }, { status: 201 });
+    expect(created.status).toBe(201);
+    const defaultJson = json({ ok: true });
+    expect(defaultJson.status).toBe(200);
+
+    // renderRouteStream: HEAD returns bodyless and yields no chunks; GET pass-through yields responseBody; 204 is bodyless.
+    const headStream = await renderRouteStream(
+      [{ path: "/page", render: () => "<p>body</p>" }],
+      new Request("https://example.com/page", { method: "HEAD" }),
+    );
+    expect(headStream.ok).toBe(true);
+    if (headStream.ok) {
+      expect(headStream.value.bodyKind).toBe("bodyless");
+      const chunks: string[] = [];
+      for await (const chunk of headStream.value.chunks) chunks.push(chunk);
+      expect(chunks).toEqual([]);
+    }
+
+    const passThroughStream = await renderRouteStream(
+      [{ path: "/api", loader: () => json({ hello: "world" }), render: () => "unused" }],
+      "https://example.com/api",
+    );
+    expect(passThroughStream.ok).toBe(true);
+    if (passThroughStream.ok) {
+      expect(passThroughStream.value.bodyKind).toBe("pass-through");
+      const chunks: string[] = [];
+      for await (const chunk of passThroughStream.value.chunks) chunks.push(chunk);
+      expect(chunks.join("")).toBe('{"hello":"world"}');
+    }
+
+    const noContent = await renderRoute(
+      [{ path: "/empty", render: () => "unused" }],
+      "https://example.com/empty",
+      { middleware: [() => new Response(null, { status: 204 })] },
+    );
+    expect(noContent.ok && noContent.value.status).toBe(204);
+    expect(noContent.ok && noContent.value.bodyKind).toBe("bodyless");
   });
 });
