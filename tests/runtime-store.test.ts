@@ -342,5 +342,101 @@ it("keeps non-enumerable initial prototype keys isolated on assignment", () => {
   expect(scope.injected).toBeUndefined();
   expect(reads).toBe(0);
   expect(Object.hasOwn(scope, "__proto__")).toBe(true);
+  expect(Object.getOwnPropertyDescriptor(scope, "__proto__")?.enumerable).toBe(true);
+  expect(Object.keys(scope)).toContain("__proto__");
   expect(scope.__proto__).toBe(value);
+});
+
+it.each(scopeFactories)("subscribes to absent keys added later to reactive input stores in $name scopes", ({ make }) => {
+  const input = createStore<Record<string, unknown>>({});
+  const scope = make(input);
+  const seen: unknown[] = [];
+  const stop = effect(() => {
+    seen.push(scope.late);
+  });
+  try {
+    expect(seen).toEqual([undefined]);
+    input.late = "arrived";
+    expect(seen).toEqual([undefined, "arrived"]);
+  } finally {
+    stop();
+  }
+});
+
+it("omits non-enumerable own properties from Reflect.ownKeys and Object.keys", () => {
+  const base = Object.defineProperty({ baseKey: 1 }, "hiddenBase", {
+    value: "secret",
+    enumerable: false,
+  });
+  const overlay = Object.defineProperty({ overlayKey: 2 }, "hiddenOverlay", {
+    value: "secret",
+    enumerable: false,
+  });
+  const merged = mergeScopes(base, overlay);
+  expect(Reflect.ownKeys(merged)).toEqual(["baseKey", "overlayKey"]);
+  expect(Object.keys(merged)).toEqual(["baseKey", "overlayKey"]);
+
+  const single = createScopeStore(base, {});
+  expect(Reflect.ownKeys(single)).toEqual(["baseKey"]);
+  expect(Object.keys(single)).toEqual(["baseKey"]);
+});
+
+it("reports configurable descriptors for non-configurable enumerable properties", () => {
+  const lockedBase = Object.defineProperty({}, "fixedBase", {
+    value: "base",
+    enumerable: true,
+    configurable: false,
+  });
+  const lockedOverlay = Object.defineProperty({}, "fixedOverlay", {
+    value: "overlay",
+    enumerable: true,
+    configurable: false,
+  });
+  const merged = mergeScopes(lockedBase, lockedOverlay);
+  expect(Object.getOwnPropertyDescriptor(merged, "fixedBase")).toMatchObject({
+    value: "base",
+    enumerable: true,
+    configurable: true,
+  });
+  expect(Object.getOwnPropertyDescriptor(merged, "fixedOverlay")).toMatchObject({
+    value: "overlay",
+    enumerable: true,
+    configurable: true,
+  });
+
+  const single = createScopeStore(lockedBase, {});
+  expect(Object.getOwnPropertyDescriptor(single, "fixedBase")).toMatchObject({
+    value: "base",
+    enumerable: true,
+    configurable: true,
+  });
+});
+
+it("does not re-notify effects when assigning the same value to an initial local key", () => {
+  const scope = createScopeStore({}, { count: 1 });
+  const seen: unknown[] = [];
+  const stop = effect(() => {
+    seen.push(scope.count);
+  });
+  try {
+    scope.count = 1;
+    expect(seen).toEqual([1]);
+    scope.count = 2;
+    scope.count = 2;
+    expect(seen).toEqual([1, 2]);
+  } finally {
+    stop();
+  }
+});
+
+it("falls back to the local state descriptor when an overridden input property is deleted", () => {
+  const input: Record<string, unknown> = { label: "before" };
+  const scope = createScopeStore(input, {});
+  scope.label = "local";
+  delete input.label;
+  expect(Object.getOwnPropertyDescriptor(scope, "label")).toMatchObject({
+    value: "local",
+    enumerable: true,
+    configurable: true,
+  });
 });
