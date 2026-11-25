@@ -509,4 +509,70 @@ describe("query client", () => {
     query.dispose();
     client.dispose();
   });
+
+  it("respects exact staleTime - 1 boundary, awaits invalidateWhere, and ignores mutations settled after dispose", async () => {
+    vi.useFakeTimers();
+    try {
+      let fetchCalls = 0;
+      let releaseSlow!: (value: number) => void;
+      const fetcher = vi.fn(() => {
+        fetchCalls++;
+        if (fetchCalls === 2) return new Promise<number>((resolve) => (releaseSlow = resolve));
+        return Promise.resolve(fetchCalls);
+      });
+      const client = createQueryClient();
+      const first = client.observe("item", fetcher, { staleTime: 1000 });
+      await first.refetch();
+      first.dispose();
+
+      // At staleTime - 1 (999ms), entry is still fresh.
+      vi.setSystemTime(Date.now() + 999);
+      const stillFresh = client.observe("item", fetcher, { staleTime: 1000 });
+      await tick();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      // invalidateWhere awaits the in-flight refetch before resolving.
+      let invalidated = false;
+      const invPromise = client.invalidateWhere((k) => k === "item").then(() => {
+        invalidated = true;
+      });
+      await tick();
+      expect(invalidated).toBe(false);
+      releaseSlow(2);
+      await invPromise;
+      expect(invalidated).toBe(true);
+      expect(stillFresh.data()).toBe(2);
+
+      // Disposing the client while a mutation is in flight prevents late resolve/reject from mutating state.
+      let resolveMut!: (value: number) => void;
+      const mutPromise = client.mutate(
+        "item",
+        () => 99,
+        () => new Promise<number>((resolve) => (resolveMut = resolve)),
+      );
+      expect(stillFresh.data()).toBe(99);
+      client.dispose();
+      resolveMut(100);
+      await expect(mutPromise).resolves.toBe(100);
+      expect(stillFresh.data()).toBe(99);
+
+      // Same for rejection after dispose.
+      const client2 = createQueryClient();
+      const q2 = client2.observe("item2", async () => 10);
+      await q2.refetch();
+      let rejectMut!: (err: Error) => void;
+      const failMut = client2.mutate(
+        "item2",
+        () => 20,
+        () => new Promise<number>((_, reject) => (rejectMut = reject)),
+      );
+      expect(q2.data()).toBe(20);
+      client2.dispose();
+      rejectMut(new Error("late fail"));
+      await expect(failMut).rejects.toThrow("late fail");
+      expect(q2.data()).toBe(20);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

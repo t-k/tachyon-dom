@@ -188,4 +188,46 @@ describe("resource boundary", () => {
     expect(signal?.aborted).toBe(true);
     expect(cleanupCount).toBe(1);
   });
+
+  it("handles refetch without refreshing view and updates status view when error value changes", async () => {
+    const requests: Array<{ resolve: (value: string) => void; reject: (reason: unknown) => void }> = [];
+    const root = document.createElement("div");
+    let errorRenders = 0;
+    const boundary = createResourceBoundary(
+      root,
+      "item",
+      () => new Promise<string>((resolve, reject) => requests.push({ resolve, reject })),
+      {
+        pending: () => node("p", "Loading"),
+        success: (value) => node("article", value),
+        error: (reason) => {
+          errorRenders++;
+          return node("span", reason instanceof Error ? reason.message : String(reason));
+        },
+      },
+    );
+    const initial = boundary.resource.refetchOutcome();
+    await Promise.resolve();
+    requests[0]?.resolve("Base");
+    await initial;
+    expect(root.textContent).toBe("Base");
+
+    // Refetch without a refreshing view keeps only the stale success content.
+    const r1 = boundary.resource.refetchOutcome();
+    expect(root.textContent).toBe("Base");
+    await Promise.resolve();
+    requests[1]?.reject(new Error("err-1"));
+    await r1;
+    expect(root.textContent).toBe("Baseerr-1");
+    expect(errorRenders).toBe(1);
+
+    // Second error with a different error value replaces the status view.
+    const r2 = boundary.resource.refetchOutcome();
+    await Promise.resolve();
+    requests[2]?.reject(new Error("err-2"));
+    await r2;
+    expect(root.textContent).toBe("Baseerr-2");
+    expect(errorRenders).toBe(2);
+    boundary.dispose();
+  });
 });

@@ -13,6 +13,8 @@ describe("fragment and portal runtime helpers", () => {
     const nodes = createFragmentNodes(`<h1>Title</h1><p>Body</p>`);
 
     const handle = mountFragment(main, end, nodes);
+    expect(handle.nodes).not.toBe(nodes);
+    handle.nodes.length = 0;
 
     expect(main.innerHTML).toBe(`<h1>Title</h1><p>Body</p><span id="end"></span>`);
     handle.remove();
@@ -28,6 +30,8 @@ describe("fragment and portal runtime helpers", () => {
     const nodes = createFragmentNodes(`<dialog open>Menu</dialog><div>Backdrop</div>`);
 
     const handle = mountPortal(target, nodes);
+    expect(handle.nodes).not.toBe(nodes);
+    handle.nodes.length = 0;
 
     expect(handle.target).toBe(target);
     expect(target.innerHTML).toBe(`<dialog open="">Menu</dialog><div>Backdrop</div>`);

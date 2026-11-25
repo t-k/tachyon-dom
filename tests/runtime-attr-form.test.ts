@@ -391,5 +391,13 @@ describe("attribute and form runtime helpers", () => {
     expect(refScope.box.el).toBe(button);
     cleanupRef();
     expect(refScope.box.el).toBeUndefined();
+
+    // setClassValue directly clears class attribute for null, undefined, false, and true
+    const div = document.createElement("div");
+    for (const emptyVal of [null, undefined, false, true]) {
+      div.setAttribute("class", "initial");
+      setClassValue(div, emptyVal);
+      expect(div.hasAttribute("class"), String(emptyVal)).toBe(false);
+    }
   });
 });

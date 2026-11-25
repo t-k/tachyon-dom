@@ -47,4 +47,21 @@ describe("progressive enhancement registry", () => {
 
     expect(calls).toEqual(["init:target", "cleanup:target", "init:target"]);
   });
+
+  it("ignores root elements without the enhancement attribute and aggregates cleanup failures", () => {
+    document.body.innerHTML = `<section id="plain"><div id="target" data-td-enhance="alpha"></div></section>`;
+    const plain = document.querySelector("#plain") as HTMLElement;
+    const registry = createEnhancementRegistry();
+    let inits = 0;
+    registry.register("alpha", () => {
+      inits++;
+      return () => {
+        throw new Error("cleanup boom");
+      };
+    });
+
+    expect(registry.enhance(plain)).toBe(1);
+    expect(inits).toBe(1);
+    expect(() => registry.cleanup(plain)).toThrow("cleanup boom");
+  });
 });
