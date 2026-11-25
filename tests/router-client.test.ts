@@ -1564,4 +1564,168 @@ describe("client router", () => {
     expect(root.innerHTML).toBe("<h1>2</h1>");
     router.dispose();
   });
+
+  it("matches wildcard, named wildcard, literal colon/asterisk segments, and ranks routes by specificity and order", async () => {
+    document.body.innerHTML = `<main id="app"></main>`;
+    const root = document.querySelector("#app");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing app root.");
+    createWindow("/");
+
+    const router = createClientRouter({
+      root,
+      routes: [
+        { path: "/files/*rest", render: ({ params }) => `wild:${params.rest}` },
+        { path: "/files/a*b", render: () => "literal-star" },
+        { path: "/items/:id", render: ({ params }) => `param-first:${params.id}` },
+        { path: "/items/:slug", render: ({ params }) => `param-second:${params.slug}` },
+        { path: "/items/a:b", render: () => "literal-colon" },
+        {
+          path: "/nested",
+          render: () => rawHtml(`<section><div data-tachyon-outlet></div></section>`),
+          children: [
+            { path: "/abs", render: () => "absolute-child" },
+            { path: "*", render: () => "child-catch-all" },
+          ],
+        },
+      ],
+      scrollTo: () => undefined,
+    });
+
+    await router.start();
+    await router.navigate("/files/a*b");
+    expect(root.textContent).toBe("literal-star");
+
+    await router.navigate("/files/dir/doc.txt");
+    expect(root.textContent).toBe("wild:dir/doc.txt");
+
+    await router.navigate("/items/a:b");
+    expect(root.textContent).toBe("literal-colon");
+
+    await router.navigate("/items/42");
+    expect(root.textContent).toBe("param-first:42");
+
+    await router.navigate("/abs");
+    expect(root.textContent).toBe("absolute-child");
+
+    await router.navigate("/unmatched/path");
+    expect(root.textContent).toBe("child-catch-all");
+    router.dispose();
+  });
+
+  it("ignores external, target, download, outside-root, unmatched, and uncached eager links and keeps start idempotent", async () => {
+    document.body.innerHTML = `
+      <a id="outside" href="http://localhost:3000/about">Outside</a>
+      <main id="app"></main>
+    `;
+    const root = document.querySelector("#app");
+    const outside = document.querySelector("#outside");
+    if (!(root instanceof HTMLElement) || !(outside instanceof HTMLAnchorElement)) {
+      throw new Error("Missing elements.");
+    }
+    createWindow("/");
+    let homeRenders = 0;
+    const router = createClientRouter({
+      root,
+      eager: true,
+      cache: true,
+      routes: [
+        {
+          path: "/",
+          render: () => {
+            homeRenders++;
+            return rawHtml(`
+              <a id="blank" href="/about" target="_blank">Blank</a>
+              <a id="dl" href="/about" download>Download</a>
+              <a id="ext" href="https://external.example/about">External</a>
+              <a id="miss" href="/missing">Missing</a>
+              <a id="uncached" href="/about">Uncached</a>
+            `);
+          },
+        },
+        { path: "/about", render: () => "about" },
+      ],
+      scrollTo: () => undefined,
+    });
+
+    await router.start();
+    await router.start();
+    expect(homeRenders).toBe(1);
+
+    for (const id of ["#blank", "#dl", "#ext", "#miss"]) {
+      const link = root.querySelector(id);
+      if (!(link instanceof HTMLAnchorElement)) throw new Error(`Missing ${id}`);
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(false);
+    }
+
+    const outsideClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    outside.dispatchEvent(outsideClick);
+    expect(outsideClick.defaultPrevented).toBe(false);
+
+    // Uncached link must not trigger eager pointerdown navigation.
+    const uncached = root.querySelector("#uncached");
+    if (!(uncached instanceof HTMLAnchorElement)) throw new Error("Missing #uncached");
+    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 });
+    uncached.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(false);
+    expect(location.pathname).toBe("/");
+
+    router.dispose();
+    await router.start();
+    expect(homeRenders).toBe(1);
+  });
+
+  it("respects viewTransitions predicate function and prefers-reduced-motion", async () => {
+    document.body.innerHTML = `<main id="app"></main>`;
+    const root = document.querySelector("#app");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing app root.");
+    createWindow("/");
+    const startViewTransition = vi.fn((callback: () => void | Promise<void>) => {
+      void callback();
+      return { finished: Promise.resolve() };
+    });
+    Object.defineProperty(document, "startViewTransition", {
+      value: startViewTransition,
+      configurable: true,
+    });
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      value: vi.fn(() => ({ matches: false })),
+      configurable: true,
+    });
+
+    try {
+      const router = createClientRouter({
+        root,
+        routes: [
+          { path: "/", render: () => "home" },
+          { path: "/a", render: () => "a" },
+          { path: "/b", render: () => "b" },
+        ],
+        viewTransition: ({ url }) => url.pathname === "/a",
+        scrollTo: () => undefined,
+      });
+
+      await router.start();
+      await router.navigate("/b");
+      expect(startViewTransition).not.toHaveBeenCalled();
+
+      await router.navigate("/a");
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+
+      // Reduced motion disables view transitions.
+      Object.defineProperty(window, "matchMedia", {
+        value: vi.fn(() => ({ matches: true })),
+        configurable: true,
+      });
+      await router.navigate("/b");
+      await router.navigate("/a");
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      router.dispose();
+    } finally {
+      Object.defineProperty(window, "matchMedia", { value: originalMatchMedia, configurable: true });
+      Reflect.deleteProperty(document, "startViewTransition");
+    }
+  });
 });

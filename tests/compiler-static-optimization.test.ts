@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { compileTemplate, generateClientModule, renderServerTemplate } from "../src/compiler";
 import {
   analyzeConditionalTest,
+  expressionAlwaysPlainValue,
   expressionCallsSomething,
   expressionScopeNames,
   removeConstantFalseConditionals,
 } from "../src/compiler/optimize";
+import { parseTemplate } from "../src/compiler/parser";
 import { mount } from "../src/runtime/mount";
 import { evaluateGeneratedClientModule } from "./generated-client-module";
 
@@ -133,12 +135,45 @@ describe("static template optimization", () => {
   });
 
   it("recognises expressions that call something", () => {
-    for (const expression of ["lookup()", "row.format()", "a + b()", "flag ? f() : 1", "`${f()}`", "[f()]", "(("]) {
+    for (const expression of [
+      "lookup()",
+      "row.format()",
+      "f().x",
+      "items[f()]",
+      "f() + 1",
+      "a + b()",
+      "f() ? 1 : 2",
+      "flag ? f() : 1",
+      "flag ? 1 : f()",
+      "`prefix ${f()} suffix`",
+      "[1, f()]",
+      "{ a: 1, b: f() }",
+      "((",
+    ]) {
       expect(expressionCallsSomething(expression)).toBe(true);
     }
     for (const expression of ["value", "row.label", "a + b", "!flag", "`${a}`", "[a, b]", "{ x: a }"]) {
       expect(expressionCallsSomething(expression)).toBe(false);
     }
+  });
+
+  it("classifies non-negation unary tests as dynamic and distinguishes always-plain expressions from short-circuit operators", () => {
+    for (const test of ["-1", "+0", "typeof value", "!value"]) {
+      expect(analyzeConditionalTest(test)).toEqual({ kind: "dynamic" });
+    }
+
+    for (const plain of ["1", "'s'", "`hi ${x}`", "[1]", "{ a: 1 }", "!x", "a + b", "/re/"]) {
+      expect(expressionAlwaysPlainValue(plain)).toBe(true);
+    }
+    for (const maybeAccessor of ["a && b", "a || b", "a ?? b", "x", "a.b", "f()", "a ? b : c", "(("]) {
+      expect(expressionAlwaysPlainValue(maybeAccessor)).toBe(false);
+    }
+
+    const parsed = parseTemplate(`<main><div test={false}>keep</div><p>static</p></main>`);
+    if (!parsed.ok) throw new Error(parsed.error.message);
+    const optimized = removeConstantFalseConditionals(parsed.value);
+    expect(optimized.removedConditionals).toEqual([]);
+    expect(optimized.root).toBe(parsed.value);
   });
 
   // The bound is only safe if a bounded row scope renders exactly what an unbounded one does. Each case is
