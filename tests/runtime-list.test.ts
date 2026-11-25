@@ -2875,4 +2875,171 @@ describe("mountKeyedList", () => {
     expect(root.querySelector("button")).toBeNull();
     expect(() => mountKeyedList(root, [], [], options)).not.toThrow();
   });
+
+  it("evaluates literal expressions, single-quoted escapes, and safe model writes in hand-written list descriptors", () => {
+    document.body.innerHTML = `<ul id="items"></ul>`;
+    const root = document.querySelector("#items");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing test root.");
+    const item = { id: 1, num: 5 };
+    const parentScope: Record<string, unknown> = {
+      undefined: "NOT_UNDEFINED",
+      null: "NOT_NULL",
+      a1: "lead",
+      "1a": "trail",
+      'a"b': "mid-dq",
+      "a'b": "mid-sq",
+      '"unclosed': "open-dq",
+      "'unclosed": "open-sq",
+    };
+
+    mountKeyedList(root, [], [item], {
+      signature: "",
+      scope: parentScope,
+      key: "item.id",
+      itemName: "item",
+      stores: [
+        { name: "sTrue", initial: "true" },
+        { name: "sFalse", initial: "false" },
+        { name: "sUndef", initial: "undefined" },
+        { name: "sNull", initial: "null" },
+        { name: "sNum", initial: "42" },
+        { name: "sLead", initial: "a1" },
+        { name: "sTrail", initial: "1a" },
+        { name: "sDq", initial: '"hello"' },
+        { name: "sOpenDq", initial: '"unclosed' },
+        { name: "sMidDq", initial: 'a"b' },
+        { name: "sSq", initial: "'\\'a\\'b\\\"c\\\"d\\\\e\\\\f'" },
+        { name: "sOpenSq", initial: "'unclosed" },
+        { name: "sMidSq", initial: "a'b" },
+      ],
+      templateHtml: `<li><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><input></li>`,
+      bindings: [
+        { kind: "class", path: [], className: "t", expression: "sTrue" },
+        { kind: "class", path: [], className: "f", expression: "sFalse" },
+        { kind: "attr", path: [], name: "data-u", expression: "sUndef" },
+        { kind: "text", path: [0, 0], expression: "sNull" },
+        { kind: "text", path: [1, 0], expression: "sNum" },
+        { kind: "text", path: [2, 0], expression: "sLead" },
+        { kind: "text", path: [3, 0], expression: "sTrail" },
+        { kind: "text", path: [4, 0], expression: "sDq" },
+        { kind: "text", path: [5, 0], expression: "sOpenDq" },
+        { kind: "text", path: [6, 0], expression: "sMidDq" },
+        { kind: "text", path: [7, 0], expression: "sSq" },
+        { kind: "text", path: [8, 0], expression: "sOpenSq" },
+        { kind: "text", path: [9, 0], expression: "sMidSq" },
+        { kind: "model", path: [10], property: "value", expression: "item.num.nested" },
+      ],
+    });
+
+    const li = root.querySelector("li");
+    const input = root.querySelector("input");
+    if (!(li instanceof HTMLElement) || !(input instanceof HTMLInputElement)) throw new Error("Missing nodes.");
+    expect(li.classList.contains("t")).toBe(true);
+    expect(li.classList.contains("f")).toBe(false);
+    expect(li.hasAttribute("data-u")).toBe(false);
+    expect(Array.from(li.querySelectorAll("span")).map((s) => s.textContent)).toEqual([
+      "",
+      "42",
+      "lead",
+      "trail",
+      "hello",
+      "open-dq",
+      "mid-dq",
+      `'a'b"c"d\\e\\f`,
+      "open-sq",
+      "mid-sq",
+    ]);
+
+    input.value = "ignored";
+    expect(() => input.dispatchEvent(new Event("input"))).not.toThrow();
+    expect(item.num).toBe(5);
+  });
+
+  it("isolates list-local store/prop keys and preserves itemName and indexName across parent scope updates", () => {
+    document.body.innerHTML = `<ul id="items"></ul>`;
+    const root = document.querySelector("#items");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing test root.");
+    const baseOptions = {
+      signature: "list-isolated-keys",
+      key: "item.id",
+      itemName: "item",
+      indexName: "idx",
+      templateHtml: `<li><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span></li>`,
+      stores: [{ name: "count", key: "localCount", initial: "init" }],
+      components: [
+        {
+          path: [],
+          name: "Row",
+          props: [{ name: "title", key: "localTitle", expression: "parentTitle" }],
+          stores: [{ name: "c", key: "localComp", initial: "compInit" }],
+        },
+      ],
+      bindings: [
+        { kind: "text" as const, path: [0, 0], expression: "removed" },
+        { kind: "text" as const, path: [1, 0], expression: "localCount" },
+        { kind: "text" as const, path: [2, 0], expression: "localTitle" },
+        { kind: "text" as const, path: [3, 0], expression: "localComp" },
+        { kind: "text" as const, path: [4, 0], expression: "item.label" },
+        { kind: "text" as const, path: [5, 0], expression: "idx" },
+      ],
+    };
+
+    const items = [{ id: 1, label: "Row1" }];
+    mountKeyedList(root, [], items, {
+      ...baseOptions,
+      scope: { removed: "R", item: { label: "PARENT" }, idx: 99, init: 1, parentTitle: "T1", compInit: 2 },
+    });
+    expect(Array.from(root.querySelectorAll("span")).map((s) => s.textContent)).toEqual([
+      "R",
+      "1",
+      "T1",
+      "2",
+      "Row1",
+      "0",
+    ]);
+
+    mountKeyedList(root, [], items, {
+      ...baseOptions,
+      scope: { item: { label: "PARENT2" }, idx: 88, init: 9, parentTitle: "T2", compInit: 9 },
+    });
+    expect(Array.from(root.querySelectorAll("span")).map((s) => s.textContent)).toEqual([
+      "",
+      "1",
+      "T2",
+      "2",
+      "Row1",
+      "0",
+    ]);
+  });
+
+  it("adopts three or more multi-root server rows without shifting element indices", () => {
+    document.body.innerHTML = `<dl id="items"><dt>A</dt><dd>1</dd><dt>B</dt><dd>2</dd><dt>C</dt><dd>3</dd></dl>`;
+    const root = document.querySelector("#items");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing test root.");
+    const existing = Array.from(root.children);
+    const options = {
+      signature: "three-multi-root-rows",
+      key: "item.id",
+      itemName: "item",
+      templateHtml: `<dt> </dt><dd> </dd>`,
+      bindings: [
+        { kind: "text" as const, path: [0, 0], expression: "item.term" },
+        { kind: "text" as const, path: [1, 0], expression: "item.def" },
+      ],
+    };
+
+    mountKeyedList(
+      root,
+      [],
+      [
+        { id: 1, term: "A", def: "1" },
+        { id: 2, term: "B", def: "2" },
+        { id: 3, term: "C", def: "3" },
+      ],
+      options,
+    );
+
+    expect(Array.from(root.children)).toEqual(existing);
+    expect(rowsHtml(root)).toBe(`<dt>A</dt><dd>1</dd><dt>B</dt><dd>2</dd><dt>C</dt><dd>3</dd>`);
+  });
 });

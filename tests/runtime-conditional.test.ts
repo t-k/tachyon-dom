@@ -822,4 +822,173 @@ describe("prepareConditionalCore", () => {
     ]);
     expect(source).not.toMatch(/initialSnapshots|snapshotNodes/);
   });
+
+  it("evaluates literal expressions, single-quoted escapes, and nullish or primitive paths", () => {
+    document.body.innerHTML = `<section><!----></section>`;
+    const root = document.querySelector("section");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing root.");
+    const scope: Record<string, unknown> = {
+      empty: null,
+      missing: undefined,
+      num: 5,
+      a1: "lead",
+      "1a": "trail",
+      'a"b': "mid-dq",
+      "a'b": "mid-sq",
+      '"unclosed': "open-dq",
+      "'unclosed": "open-sq",
+      '"bad\\q"': "bad-json",
+    };
+
+    mountConditional(root, [0], true, scope, {
+      signature: "",
+      templateHtml: `<div><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><span> </span><input></div>`,
+      bindings: [
+        { kind: "class", path: [], className: "is-true", expression: "true" },
+        { kind: "class", path: [], className: "is-false", expression: "false" },
+        { kind: "text", path: [0, 0], expression: "undefined" },
+        { kind: "text", path: [1, 0], expression: "null" },
+        { kind: "text", path: [2, 0], expression: "42" },
+        { kind: "text", path: [3, 0], expression: "a1" },
+        { kind: "text", path: [4, 0], expression: "1a" },
+        { kind: "text", path: [5, 0], expression: '"hello"' },
+        { kind: "text", path: [6, 0], expression: '"unclosed' },
+        { kind: "text", path: [7, 0], expression: 'a"b' },
+        { kind: "text", path: [8, 0], expression: '"bad\\q"' },
+        { kind: "text", path: [9, 0], expression: "'\\'a\\'b\\\"c\\\"d\\\\e\\\\f'" },
+        { kind: "text", path: [10, 0], expression: "'unclosed" },
+        { kind: "text", path: [11, 0], expression: "a'b" },
+        { kind: "text", path: [12, 0], expression: "empty.nested" },
+        { kind: "text", path: [13, 0], expression: "missing.nested" },
+        { kind: "text", path: [14, 0], expression: "num.nested" },
+        { kind: "model", path: [15], property: "value", expression: "num.nested" },
+      ],
+    });
+
+    const div = root.querySelector("div");
+    const spans = Array.from(root.querySelectorAll("span")).map((span) => span.textContent);
+    const input = root.querySelector("input");
+    if (!(div instanceof HTMLElement) || !(input instanceof HTMLInputElement)) throw new Error("Missing nodes.");
+    expect(div.classList.contains("is-true")).toBe(true);
+    expect(div.classList.contains("is-false")).toBe(false);
+    expect(spans).toEqual([
+      "",
+      "",
+      "42",
+      "lead",
+      "trail",
+      "hello",
+      "open-dq",
+      "mid-dq",
+      "bad-json",
+      `'a'b"c"d\\e\\f`,
+      "open-sq",
+      "mid-sq",
+      "",
+      "",
+      "",
+    ]);
+
+    input.value = "ignored";
+    expect(() => input.dispatchEvent(new Event("input"))).not.toThrow();
+    expect(scope.num).toBe(5);
+  });
+
+  it("isolates conditional local store and prop keys without mutating parent scope and clears removed parent keys", () => {
+    document.body.innerHTML = `<section><!----></section>`;
+    const root = document.querySelector("section");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing root.");
+    const firstParent: Record<string, unknown> = {
+      ephemeral: "E1",
+      initCount: 10,
+      propSrc: "Title1",
+      compInit: 7,
+    };
+    const options = {
+      signature: "isolated-keys",
+      templateHtml: `<div><span> </span><span> </span><span> </span><span> </span></div>`,
+      stores: [{ name: "count", key: "localCount", initial: "initCount" }],
+      components: [
+        {
+          path: [],
+          name: "Box",
+          props: [{ name: "title", key: "localTitle", expression: "propSrc" }],
+          stores: [{ name: "compVal", key: "localComp", initial: "compInit" }],
+        },
+      ],
+      bindings: [
+        { kind: "text" as const, path: [0, 0], expression: "ephemeral" },
+        { kind: "text" as const, path: [1, 0], expression: "localCount" },
+        { kind: "text" as const, path: [2, 0], expression: "localTitle" },
+        { kind: "text" as const, path: [3, 0], expression: "localComp" },
+      ],
+    };
+
+    mountConditional(root, [0], true, firstParent, options);
+    expect("localCount" in firstParent).toBe(false);
+    expect("localTitle" in firstParent).toBe(false);
+    expect("localComp" in firstParent).toBe(false);
+    expect(Array.from(root.querySelectorAll("span")).map((s) => s.textContent)).toEqual(["E1", "10", "Title1", "7"]);
+
+    mountConditional(root, [0], true, { initCount: 99, propSrc: "Title2", compInit: 99 }, options);
+    expect(Array.from(root.querySelectorAll("span")).map((s) => s.textContent)).toEqual(["", "10", "Title2", "7"]);
+  });
+
+  it("adopts matching SSR conditional regions with text markers and replaces mismatched shapes", () => {
+    document.body.innerHTML = `<section><!--tachyon-if--><span><!--td:text--></span><!--/tachyon-if--></section>`;
+    const root = document.querySelector("section");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing root.");
+    const existingSpan = root.querySelector("span");
+
+    mountConditional(root, [0], true, { label: "Hydrated" }, {
+      signature: "adopt-text-marker",
+      templateHtml: `<span> </span>`,
+      bindings: [{ kind: "text", path: [0], expression: "label" }],
+    });
+
+    expect(root.querySelector("span")).toBe(existingSpan);
+    expect(existingSpan?.textContent).toBe("Hydrated");
+
+    document.body.innerHTML = `<section><!--tachyon-if--><div>stale</div><!--/tachyon-if--></section>`;
+    const root2 = document.querySelector("section");
+    if (!(root2 instanceof HTMLElement)) throw new Error("Missing root2.");
+
+    mountConditional(root2, [0], true, { label: "Fresh" }, {
+      signature: "adopt-mismatch",
+      templateHtml: `<span> </span>`,
+      bindings: [{ kind: "text", path: [0], expression: "label" }],
+    });
+
+    expect(root2.querySelector("div")).toBeNull();
+    expect(root2.querySelector("span")?.textContent).toBe("Fresh");
+  });
+
+  it("clears state even when hide cleanup throws and falls back eagerly for nullish expression boundary ids on client branches", () => {
+    document.body.innerHTML = `<section><!----></section>`;
+    const root = document.querySelector("section");
+    if (!(root instanceof HTMLElement)) throw new Error("Missing root.");
+    const options = {
+      signature: "throw-cleanup",
+      templateHtml: `<div> </div>`,
+      hydrationBoundaries: [{ id: "bid", idKind: "expression" as const, path: [], strategy: "interaction" as const }],
+      bindings: [{ kind: "text" as const, path: [0], expression: "label" }],
+    };
+
+    mountConditional(root, [0], true, { bid: null, label: "Eager" }, options);
+    const firstDiv = root.querySelector("div");
+    expect(firstDiv?.textContent).toBe("Eager");
+    if (!(firstDiv instanceof HTMLElement)) throw new Error("Missing div.");
+    registerOwnedSubtree(firstDiv, () => {
+      throw new Error("cleanup boom");
+    });
+
+    expect(() => mountConditional(root, [0], false, { bid: undefined, label: "Hidden" }, options)).toThrow(
+      "cleanup boom",
+    );
+
+    mountConditional(root, [0], true, { bid: undefined, label: "Remounted" }, options);
+    const secondDiv = root.querySelector("div");
+    expect(secondDiv).not.toBe(firstDiv);
+    expect(secondDiv?.textContent).toBe("Remounted");
+  });
 });

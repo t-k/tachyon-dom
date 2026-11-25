@@ -9,6 +9,7 @@ import {
   createSignal,
   detachFromEffectOwner,
   effect,
+  isSignal,
   onCleanup,
   read,
   untrack,
@@ -1364,5 +1365,140 @@ describe("signal runtime", () => {
     await Promise.resolve();
     resource.dispose();
     expect(await cancelled).toMatchObject({ status: "cancelled" });
+  });
+
+  it("aggregates multiple unhandled effect errors in order when effects fail in a batch", () => {
+    const trigger = createSignal(0);
+    const firstError = new Error("first-batch-error");
+    const secondError = new Error("second-batch-error");
+    const stopFirst = effect(() => {
+      if (trigger() === 1) throw firstError;
+    });
+    const stopSecond = effect(() => {
+      if (trigger() === 1) throw secondError;
+    });
+
+    let caught: unknown;
+    try {
+      batch(() => {
+        trigger.set(1);
+      });
+    } catch (error) {
+      caught = error;
+    } finally {
+      stopFirst();
+      stopSecond();
+    }
+
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect((caught as AggregateError).errors).toEqual([firstError, secondError]);
+  });
+
+  it("treats plain functions as values in read and isSignal without invoking them", () => {
+    const plainFn = vi.fn(() => "called");
+    expect(isSignal(plainFn)).toBe(false);
+    expect(isSignal({ [Symbol("other")]: true })).toBe(false);
+    expect(read(plainFn)).toBe(plainFn);
+    expect(plainFn).not.toHaveBeenCalled();
+
+    const sig = createSignal("ok");
+    expect(isSignal(sig)).toBe(true);
+    expect(read(sig)).toBe("ok");
+  });
+
+  it("notifies dependents when a memo recovers from throwing to the same undefined value", () => {
+    const shouldThrow = createSignal(false);
+    const derived = createMemo(() => {
+      if (shouldThrow()) throw new Error("memo boom");
+      return undefined;
+    });
+    const observed: Array<string> = [];
+    const stop = effect(() => {
+      try {
+        observed.push(`val:${String(derived())}`);
+      } catch (error) {
+        observed.push(`err:${(error as Error).message}`);
+      }
+    });
+
+    expect(observed).toEqual(["val:undefined"]);
+    expect(() => shouldThrow.set(true)).toThrow("memo boom");
+    expect(observed).toEqual(["val:undefined", "err:memo boom"]);
+    shouldThrow.set(false);
+    expect(observed).toEqual(["val:undefined", "err:memo boom", "val:undefined"]);
+    stop();
+  });
+
+  it("recognizes object thenables, ignores null or non-function then properties, and drops stale async rejections", async () => {
+    const delivered: unknown[] = [];
+    const run = createSignal(0);
+    let rejectStale: ((reason: unknown) => void) | undefined;
+
+    const disposeRoot = createRoot((dispose) => {
+      const errorScope = createReactiveErrorScope((error) => {
+        delivered.push(error);
+      });
+      errorScope.run(() => {
+        // Returning null or an object with a non-function `then` must not be treated as a promise.
+        effect(() => null);
+        effect(() => ({ then: 123 }));
+
+        // Object thenable rejection must be delivered to the error boundary.
+        effect(() => ({
+          then: (_onFulfilled?: unknown, onRejected?: (reason: unknown) => void) => {
+            onRejected?.(new Error("object-thenable"));
+          },
+        }));
+
+        // Stale generation rejection must be dropped once a newer run starts.
+        effect(() => {
+          const current = run();
+          if (current === 0) {
+            return new Promise<void>((_resolve, reject) => {
+              rejectStale = reject;
+            });
+          }
+          return undefined;
+        });
+      });
+
+      return dispose;
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(delivered.map((e) => (e as Error).message)).toEqual(["object-thenable"]);
+
+    run.set(1);
+    rejectStale?.(new Error("stale-generation"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(delivered.map((e) => (e as Error).message)).toEqual(["object-thenable"]);
+
+    disposeRoot();
+  });
+
+  it("returns data on refetch success, undefined on error/cancel, and cancels immediately under a disposed owner", async () => {
+    let fail = false;
+    const resource = createResource("src", async () => {
+      if (fail) throw new Error("fetch-fail");
+      return "payload";
+    });
+    expect(await resource.refetch()).toBe("payload");
+    fail = true;
+    expect(await resource.refetch()).toBeUndefined();
+    resource.dispose();
+    expect(await resource.refetch()).toBeUndefined();
+
+    const fetcher = vi.fn(async () => "never");
+    let disposedResource: ReturnType<typeof createResource<string>> | undefined;
+    const disposeRoot = createRoot((dispose) => {
+      dispose();
+      disposedResource = createResource("src", fetcher);
+      return dispose;
+    });
+    disposeRoot();
+    expect(await disposedResource!.refetchOutcome()).toEqual({ status: "cancelled" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });
