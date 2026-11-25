@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { setAttributeValue, setRef, setStyleValue } from "../src/runtime/attr";
+import { bindRef, setAttributeValue, setRef, setStyleValue } from "../src/runtime/attr";
 import { setClassPresence, setClassValue } from "../src/runtime/class";
 import { bindControl, setControlValue, writeModelValue } from "../src/runtime/form";
 import { createMemo, createSignal } from "../src/runtime/signal";
@@ -339,5 +339,57 @@ describe("attribute and form runtime helpers", () => {
 
     const readonly = createMemo(() => value().toUpperCase());
     expect(() => writeModelValue(readonly, "LIN", () => undefined)).toThrow("readonly");
+  });
+
+  it("handles undefined/false removals, trimmed URL reflection, SVG styles, and bindRef/setRef edges", () => {
+    document.body.innerHTML = `<button disabled></button><input value="Ada"><a href="/old"></a><svg><rect></rect></svg>`;
+    const button = document.querySelector("button") as HTMLButtonElement;
+    const input = document.querySelector("input") as HTMLInputElement;
+    const anchor = document.querySelector("a") as HTMLAnchorElement;
+    const rect = document.querySelector("rect") as SVGElement;
+
+    // undefined removes attribute and resets reflected boolean/value properties
+    setAttributeValue(button, "disabled", undefined);
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.disabled).toBe(false);
+
+    setAttributeValue(input, "value", undefined);
+    expect(input.hasAttribute("value")).toBe(false);
+    expect(input.value).toBe("");
+
+    // boolean true sets empty attribute value; URL attribute reflects sanitized trimmed value
+    setAttributeValue(anchor, "data-flag", true);
+    expect(anchor.getAttribute("data-flag")).toBe("");
+    setAttributeValue(anchor, "href", "  https://example.com/trimmed  ");
+    expect(anchor.getAttribute("href")).toBe("https://example.com/trimmed");
+
+    // setStyleValue supports SVGElement and clears on undefined and false
+    setStyleValue(rect, "fill", "red");
+    expect(rect.style.getPropertyValue("fill")).toBe("red");
+    setStyleValue(rect, "fill", undefined);
+    expect(rect.style.getPropertyValue("fill")).toBe("");
+    setStyleValue(rect, "fill", "blue");
+    setStyleValue(rect, "fill", false);
+    expect(rect.style.getPropertyValue("fill")).toBe("");
+
+    // bindRef guards null, undefined, and primitive owners and clears only matching elements
+    expect(() => bindRef({}, () => null, "el", button)()).not.toThrow();
+    expect(() => bindRef({}, () => undefined, "el", button)()).not.toThrow();
+    expect(() => bindRef({}, () => 42, "el", button)()).not.toThrow();
+    const refBag: { el?: Element } = {};
+    const cleanupBind = bindRef({ bag: refBag }, (s) => s.bag, "el", button);
+    expect(refBag.el).toBe(button);
+    cleanupBind();
+    expect(refBag.el).toBeUndefined();
+
+    // setRef guards null, undefined, and primitive intermediate segments and clears matching elements
+    expect(() => setRef({ a: null }, "a.el", button)()).not.toThrow();
+    expect(() => setRef({ a: undefined }, "a.el", button)()).not.toThrow();
+    expect(() => setRef({ a: "primitive" }, "a.el", button)()).not.toThrow();
+    const refScope: { box: { el?: Element } } = { box: {} };
+    const cleanupRef = setRef(refScope, "box.el", button);
+    expect(refScope.box.el).toBe(button);
+    cleanupRef();
+    expect(refScope.box.el).toBeUndefined();
   });
 });

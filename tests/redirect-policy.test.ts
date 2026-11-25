@@ -51,6 +51,18 @@ const cases: readonly {
     options: { allowExternal: true, allowedOrigins: ["https://accounts.example"] },
     allowed: false,
   },
+  {
+    location: "https://accounts.example/callback",
+    options: { allowExternal: false, allowedOrigins: ["https://accounts.example"] },
+    allowed: false,
+  },
+  {
+    location: "https://accounts.example/callback",
+    options: { allowedOrigins: ["https://accounts.example"] },
+    allowed: false,
+  },
+  { location: "//evil.example/%zz", options: {}, allowed: false },
+  { location: "/\x7f/evil", options: {}, allowed: false },
 ];
 
 describe("shared redirect policy", () => {
