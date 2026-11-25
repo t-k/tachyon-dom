@@ -103,5 +103,36 @@ describe("server form action helpers", () => {
 
     expect(response.status).toBe(303);
     expect(response.headers.get("location")).toBe("https://accounts.example/callback");
+
+    const custom = redirectResponse("/next", { status: 302 });
+    expect(custom.status).toBe(302);
+  });
+
+  it("handles File entries, include/exclude filters, formState defaults, and formField options", () => {
+    expect(formState()).toEqual({ values: {}, fieldErrors: {} });
+    expect(formState({ notice: "Saved!" })).toEqual({ values: {}, fieldErrors: {}, notice: "Saved!" });
+
+    const body = new FormData();
+    body.set("avatar", new File(["bytes"], "photo.png", { type: "image/png" }));
+    body.set("name", "Ada");
+    body.set("skip", "no");
+    body.set("extra", "ignored");
+    expect(preserveFormValues(body, { include: ["avatar", "name", "skip"], exclude: ["skip"] })).toEqual({
+      avatar: "photo.png",
+      name: "Ada",
+    });
+
+    const state = formState({
+      values: { tags: ["alpha", "beta"], empty: [], sym: "ok" },
+      fieldErrors: { tags: "Required" },
+    });
+    const tagsField = formField(state, "tags", { name: "user.tags!", errorId: "custom-err" });
+    expect(String(html`<input${tagsField.inputAttrs()}>`)).toBe(
+      `<input name="user.tags!" id="user-tags" value="alpha" aria-invalid="true" aria-describedby="custom-err">`,
+    );
+    const symField = formField(state, "sym", { name: "!!!" });
+    expect(String(html`<input${symField.inputAttrs()}>`)).toBe(`<input name="!!!" id="field" value="ok">`);
+    const emptyField = formField(state, "empty");
+    expect(String(html`<input${emptyField.inputAttrs()}>`)).toBe(`<input name="empty" id="empty" value="">`);
   });
 });

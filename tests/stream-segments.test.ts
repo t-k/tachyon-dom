@@ -116,4 +116,77 @@ describe("single-outlet stream lifecycle", () => {
     expect(settled).toEqual(["next", "return"]);
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined });
   });
+
+  it("awaits async return in closeAsyncIterable, omits source when outlet=omit, and deduplicates concurrent returns", async () => {
+    let closed = false;
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const delayedCloseSource: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: false, value: "unused" };
+          },
+          async return() {
+            await closeGate;
+            closed = true;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+    let closeResolved = false;
+    const closing = closeAsyncIterable(delayedCloseSource).then(() => {
+      closeResolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(closeResolved).toBe(false);
+    expect(closed).toBe(false);
+    releaseClose();
+    await closing;
+    expect(closeResolved).toBe(true);
+    expect(closed).toBe(true);
+
+    const omittedSource = closeableSource();
+    const omitted = await composeSingleOutlet(omittedSource.source, {
+      before: "<head>",
+      after: "</head>",
+      outlet: "omit",
+    });
+    const out: string[] = [];
+    for await (const chunk of omitted) out.push(chunk);
+    expect(out).toEqual(["<head>", "</head>"]);
+    expect(omittedSource.returnCalls()).toBe(1);
+
+    // Concurrent return() calls while sourceIterator.return() is still pending invoke return() only once.
+    let concurrentReturns = 0;
+    let releaseConcurrent!: () => void;
+    const concurrentGate = new Promise<void>((resolve) => {
+      releaseConcurrent = resolve;
+    });
+    const slowReturnSource: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: false, value: "chunk" };
+          },
+          async return() {
+            concurrentReturns += 1;
+            await concurrentGate;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+    const composed = await composeSingleOutlet(slowReturnSource, { before: "", after: "", outlet: "once" });
+    const iter = composed[Symbol.asyncIterator]();
+    const r1 = iter.return!();
+    const r2 = iter.return!();
+    releaseConcurrent();
+    await Promise.all([r1, r2]);
+    expect(concurrentReturns).toBe(1);
+  });
 });

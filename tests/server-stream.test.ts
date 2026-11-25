@@ -367,4 +367,45 @@ describe("server stream adapter", () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.join("")).toBe(`<main>${text}</main>`);
   });
+
+  it("streams Uint8Array chunks, skips empty string chunks, and awaits async iterator return on cancel", async () => {
+    const encoder = new TextEncoder();
+    const raw = encoder.encode("<b>bin</b>");
+    const chunks = await readByteChunks(renderToReadableStream(["", "<p>", raw, "", "</p>"]));
+    expect(chunks).toEqual([encoder.encode("<p>"), raw, encoder.encode("</p>")]);
+
+    let returnFinished = false;
+    let releaseReturn!: () => void;
+    const returnGate = new Promise<void>((resolve) => {
+      releaseReturn = resolve;
+    });
+    const source: AsyncIterable<string> = {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: false, value: "<p>first</p>" };
+          },
+          async return() {
+            await returnGate;
+            returnFinished = true;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    };
+    const reader = renderToReadableStream(source).getReader();
+    await reader.read();
+    let cancelResolved = false;
+    const cancelPromise = reader.cancel().then(() => {
+      cancelResolved = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancelResolved).toBe(false);
+    expect(returnFinished).toBe(false);
+    releaseReturn();
+    await cancelPromise;
+    expect(cancelResolved).toBe(true);
+    expect(returnFinished).toBe(true);
+  });
 });
