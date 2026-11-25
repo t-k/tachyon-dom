@@ -707,4 +707,323 @@ describe("virtualized list runtime", () => {
     expect(replaceChildren).not.toHaveBeenCalled();
     list.destroy();
   });
+
+  it("rejects invalid renderItem return values, overscan, viewportHeight, and scrollToIndex inputs", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+
+    expect(() =>
+      createVirtualizedList({
+        scroller,
+        items: ["a"],
+        itemHeight: 20,
+        viewportHeight: 40,
+        renderItem: () => null as unknown as Element,
+      }),
+    ).toThrow("Virtual list renderItem must return an Element or a view handle.");
+
+    expect(() =>
+      createVirtualizedList({
+        scroller,
+        items: ["a"],
+        itemHeight: 20,
+        viewportHeight: 40,
+        renderItem: () => ({ element: "not-an-element" }) as unknown as Element,
+      }),
+    ).toThrow("Virtual list renderItem must return an Element or a view handle.");
+
+    for (const overscan of [-1, 1.5]) {
+      expect(() =>
+        createVirtualizedList({
+          scroller,
+          items: ["a"],
+          itemHeight: 20,
+          viewportHeight: 40,
+          overscan,
+          renderItem: () => document.createElement("div"),
+        }),
+      ).toThrow("overscan");
+    }
+
+    expect(() =>
+      createVirtualizedList({
+        scroller,
+        items: ["a"],
+        itemHeight: 20,
+        viewportHeight: -1,
+        renderItem: () => document.createElement("div"),
+      }),
+    ).toThrow("viewportHeight");
+
+    const minHeightList = createVirtualizedList({
+      scroller,
+      items: ["a", "b"],
+      itemHeight: 1,
+      viewportHeight: 0,
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    expect(scroller.querySelectorAll("[data-tachyon-virtual-item]").length).toBe(0);
+    expect(() => minHeightList.scrollToIndex(1.5)).toThrow("finite integer");
+    minHeightList.destroy();
+  });
+
+  it("falls back to scroller.clientHeight only when viewportHeight is omitted and reuses measured viewport height", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 40 });
+
+    const fallbackList = createVirtualizedList({
+      scroller,
+      items: ["0", "1", "2", "3"],
+      itemHeight: 20,
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    expect(scroller.textContent).toBe("01");
+    fallbackList.destroy();
+
+    const zeroList = createVirtualizedList({
+      scroller,
+      items: ["0", "1"],
+      itemHeight: 20,
+      viewportHeight: 0,
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    expect(scroller.querySelectorAll("[data-tachyon-virtual-item]").length).toBe(0);
+    zeroList.destroy();
+
+    let measurements = 0;
+    const measuredList = createVirtualizedList({
+      scroller,
+      items: ["0", "1"],
+      itemHeight: 20,
+      viewportHeight: () => {
+        measurements++;
+        return 0;
+      },
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    expect(measurements).toBe(1);
+    measuredList.update(["0", "1", "2"]);
+    expect(measurements).toBe(2);
+    measuredList.destroy();
+  });
+
+  it("snapshots the caller items array so external mutations do not alter rendered items", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+    const source = ["a", "b", "c", "d"];
+    const list = createVirtualizedList({
+      scroller,
+      items: source,
+      itemHeight: 20,
+      viewportHeight: 40,
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+
+    source[2] = "mutated";
+    list.scrollToIndex(2);
+
+    expect(scroller.textContent).toBe("cd");
+    list.destroy();
+  });
+
+  it("uses ceil for fractional viewport counts, floor for scroll offsets, and sets aria-posinset and translateY", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+    const list = createVirtualizedList({
+      scroller,
+      items: ["a", "b", "c", "d", "e", "f"],
+      itemHeight: 20,
+      viewportHeight: 25,
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+
+    // 25 / 20 = 1.25 -> ceil = 2 visible items (floor/round would give 1).
+    const initialRows = Array.from(scroller.querySelectorAll("[data-tachyon-virtual-item]"));
+    expect(initialRows.map((row) => row.textContent)).toEqual(["a", "b"]);
+    expect(initialRows.map((row) => row.getAttribute("aria-posinset"))).toEqual(["1", "2"]);
+    expect(initialRows.map((row) => row.getAttribute("aria-setsize"))).toEqual(["6", "6"]);
+
+    // 55 / 20 = 2.75 -> floor = 2 (round would give 3); translateY = 2 * 20 = 40px.
+    scroller.scrollTop = 55;
+    list.update(["a", "b", "c", "d", "e", "f"]);
+    const windowEl = scroller.firstElementChild?.firstElementChild as HTMLElement | null;
+    const scrolledRows = Array.from(scroller.querySelectorAll("[data-tachyon-virtual-item]"));
+    expect(scrolledRows.map((row) => row.textContent)).toEqual(["c", "d"]);
+    expect(scrolledRows.map((row) => row.getAttribute("aria-posinset"))).toEqual(["3", "4"]);
+    expect(windowEl?.style.transform).toBe("translateY(40px)");
+    list.destroy();
+  });
+
+  it("skips updateItem on unchanged scroll ranges but runs it on forced scrollToIndex", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+    vi.stubGlobal("requestAnimationFrame", undefined);
+    const updateItem = vi.fn();
+    const list = createVirtualizedList({
+      scroller,
+      items: ["a", "b", "c", "d"],
+      itemHeight: 20,
+      viewportHeight: 40,
+      overscan: 0,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+      updateItem,
+    });
+
+    // Without requestAnimationFrame, scroll renders synchronously; same range skips updateItem.
+    scroller.scrollTop = 5;
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(updateItem).not.toHaveBeenCalled();
+
+    // Synchronous scroll to a new range renders immediately without rAF.
+    scroller.scrollTop = 40;
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(scroller.textContent).toBe("cd");
+
+    // scrollToIndex forces a render even when the range is unchanged.
+    list.scrollToIndex(2);
+    expect(updateItem).toHaveBeenCalledTimes(2);
+    list.destroy();
+  });
+
+  it("anchors using floor of fractional scrollTop and clamps anchor index beyond the end", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+    const items = Array.from({ length: 6 }, (_, index) => ({ id: `k${index}` }));
+    const list = createVirtualizedList({
+      scroller,
+      items,
+      itemHeight: 20,
+      viewportHeight: 40,
+      overscan: 0,
+      getKey: (item) => item.id,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item.id }),
+    });
+
+    // 35 / 20 = 1.75 -> floor = 1 (k1), offset within row = 15.
+    // Move k1 to index 4 while k2 stays at index 2 so floor (k1 -> 95) differs from round (k2 -> 55).
+    scroller.scrollTop = 35;
+    list.update([items[0]!, items[3]!, items[2]!, items[4]!, items[1]!, items[5]!], {
+      preserveScrollAnchor: true,
+    });
+    expect(scroller.scrollTop).toBe(80); // clamped from 95 to maxScroll (6 * 20 - 40 = 80), whereas round would give 55.
+
+    // Beyond the last item: 125 / 20 = 6.25 -> clamped to items.length - 1 = 5 (k5), offset = 25.
+    // Move k5 to index 0 so anchoring on k5 scrolls to 25 (whereas undefined anchor keeps 125 -> clamped 80).
+    scroller.scrollTop = 125;
+    list.update([items[5]!, items[0]!, items[3]!, items[2]!, items[4]!, items[1]!], {
+      preserveScrollAnchor: true,
+    });
+    expect(scroller.scrollTop).toBe(25);
+    list.destroy();
+  });
+
+  it("does not restore pre-update state when update fails after the list is destroyed", () => {
+    document.body.innerHTML = `<div id="scroller"></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+    let list: VirtualizedList<{ id: string }> | undefined;
+    list = createVirtualizedList({
+      scroller,
+      items: [{ id: "a" }, { id: "b" }],
+      itemHeight: 20,
+      viewportHeight: 20,
+      overscan: 0,
+      getKey: (item) => item.id,
+      renderItem: (item) => ({
+        element: Object.assign(document.createElement("div"), { textContent: item.id }),
+        dispose: () => {
+          if (item.id === "a") {
+            list?.destroy();
+            throw new Error("dispose after destroy");
+          }
+        },
+      }),
+    });
+    scroller.scrollTop = 20;
+
+    expect(() => list?.update([{ id: "b" }])).toThrow("dispose after destroy");
+    expect(scroller.scrollTop).toBe(0);
+    expect(scroller.childElementCount).toBe(0);
+  });
+
+  it("cancels pending animation frames on destroy and init rollback only when scheduled and supported", () => {
+    document.body.innerHTML = `<div id="scroller"><p>original</p></div>`;
+    const scroller = document.querySelector("#scroller");
+    if (!(scroller instanceof HTMLElement)) throw new Error("Missing scroller.");
+
+    // 1. destroy without a pending frame does not call cancelAnimationFrame.
+    const cancelSpy = vi.fn();
+    vi.stubGlobal("requestAnimationFrame", () => 42);
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+    const idleList = createVirtualizedList({
+      scroller,
+      items: ["a", "b"],
+      itemHeight: 20,
+      viewportHeight: 20,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    idleList.destroy();
+    expect(cancelSpy).not.toHaveBeenCalled();
+
+    // 2. destroy with a pending frame cancels that exact frame.
+    const pendingList = createVirtualizedList({
+      scroller,
+      items: ["a", "b"],
+      itemHeight: 20,
+      viewportHeight: 20,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    scroller.dispatchEvent(new Event("scroll"));
+    pendingList.destroy();
+    expect(cancelSpy).toHaveBeenCalledWith(42);
+
+    // 3. destroy with a pending frame and missing cancelAnimationFrame does not throw.
+    vi.stubGlobal("cancelAnimationFrame", undefined);
+    const noCancelList = createVirtualizedList({
+      scroller,
+      items: ["a", "b"],
+      itemHeight: 20,
+      viewportHeight: 20,
+      renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+    });
+    scroller.dispatchEvent(new Event("scroll"));
+    expect(() => noCancelList.destroy()).not.toThrow();
+
+    // 4. init rollback cancels a pending frame scheduled before ResizeObserver.observe fails.
+    const rollbackCancel = vi.fn();
+    vi.stubGlobal("cancelAnimationFrame", rollbackCancel);
+    scroller.innerHTML = `<p>original</p>`;
+    class FailingResizeObserver {
+      observe(target: Element) {
+        target.dispatchEvent(new Event("scroll"));
+        throw new Error("observer failed");
+      }
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", FailingResizeObserver);
+    expect(() =>
+      createVirtualizedList({
+        scroller,
+        items: ["a"],
+        itemHeight: 20,
+        viewportHeight: 20,
+        renderItem: (item) => Object.assign(document.createElement("div"), { textContent: item }),
+      }),
+    ).toThrow("observer failed");
+    expect(rollbackCancel).toHaveBeenCalledWith(42);
+    expect(scroller.innerHTML).toBe(`<p>original</p>`);
+  });
 });
