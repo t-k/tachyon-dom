@@ -737,4 +737,21 @@ describe("hydrate boundary runtime", () => {
     cleanup();
     createTreeWalker.mockRestore();
   });
+
+  it("escapes multiple angle brackets and attribute characters in serialized hydration state and ignores non-boundary comments", () => {
+    const serialized = serializeHydrationState('a&b&"c"d<e<', { text: "x>y>z" });
+    expect(serialized).toContain('data-tachyon-state="a&amp;b&amp;&quot;c&quot;d&lt;e&lt;"');
+    expect(serialized).toContain(String.raw`"x\u003ey\u003ez"`);
+
+    document.body.innerHTML = `<main>
+      <!--prefix tachyon-hydrate:box:start-->
+      <!--tachyon-hydrate:box:start--><section>ok</section><!--tachyon-hydrate:box:end:extra--><!--tachyon-hydrate:box:end-->
+    </main>`;
+    const main = document.querySelector("main")!;
+    const located = locateHydrationBoundary(main, "box");
+    expect(located.ok).toBe(true);
+    if (located.ok) {
+      expect(located.value.element.textContent).toBe("ok");
+    }
+  });
 });

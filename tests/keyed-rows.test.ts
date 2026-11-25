@@ -271,4 +271,31 @@ describe("createKeyedRows", () => {
     list.appendEach(3, (index) => ({ id: index + 1, label: `row ${index + 1}` }));
     expect(ids(tbody).slice(-3)).toEqual([String(count + 1), String(count + 2), String(count + 3)]);
   });
+
+  it("uses default selectedClass, preserves focus on rowB during swap, and handles externally detached selected rows", () => {
+    document.body.innerHTML = `<table><tbody id="tbody"></tbody></table>`;
+    const tbody = document.querySelector("#tbody") as HTMLTableSectionElement;
+    const list = createKeyedRows<Item>({
+      tbody,
+      row: "<tr><td> </td><td><input></td></tr>",
+      bind: (row, item) => {
+        (row.firstChild!.firstChild as Text).data = String(item.id);
+      },
+    });
+    list.replace(items(4));
+    list.selectAt(1);
+    expect(tbody.rows[1]?.className).toBe("selected");
+
+    // Focus in rowB (index 3 in swap(1, 3)) is preserved.
+    const inputB = tbody.rows[3]!.querySelector("input") as HTMLInputElement;
+    inputB.focus();
+    list.swap(1, 3);
+    expect(document.activeElement).toBe(inputB);
+    expect(tbody.rows[1]?.contains(inputB)).toBe(true);
+
+    // Externally detaching the selected row reports selectedIndex() === -1.
+    const selected = tbody.rows[3]!;
+    selected.remove();
+    expect(list.selectedIndex()).toBe(-1);
+  });
 });
