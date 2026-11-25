@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { json, renderRoute, renderRouteStream, type RouteDefinition } from "../src/router";
-import { composeStreamingDocument } from "../src/router-document";
+import { composeBufferedDocument, composeStreamingDocument, htmlDocument } from "../src/router-document";
 
 const collect = async (chunks: AsyncIterable<string>): Promise<string> => {
   let output = "";
@@ -290,4 +290,65 @@ describe("route document and progressive layout composition", () => {
       expect(tracked.returnIterator).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("validates document segments, escapes htmlDocument attributes, composes buffered omit/once, and awaits close on error", async () => {
+    const meta = { headHtml: "<title>T</title>", resourceHints: "<link>", stateScript: "<script></script>" };
+
+    // htmlDocument escapes multiple &, ", < in lang and applies head/bodyBefore/bodyAfter options.
+    const doc = htmlDocument({
+      lang: 'a&b&"c"d<e<',
+      head: "<meta>",
+      bodyBefore: "<header>",
+      bodyAfter: "<footer>",
+    });
+    expect(await composeBufferedDocument("<main>B</main>", meta, doc)).toBe(
+      `<!doctype html><html lang="a&amp;b&amp;&quot;c&quot;d&lt;e&lt;"><head><meta><title>T</title><link></head><body><header><main>B</main><footer><script></script></body></html>`,
+    );
+    expect(await composeBufferedDocument("B", meta, htmlDocument())).toBe(
+      `<!doctype html><html><head><title>T</title><link></head><body>B<script></script></body></html>`,
+    );
+    expect(
+      await composeBufferedDocument("IGNORED", meta, () => ({ before: "<a/>", after: "<b/>", outlet: "omit" })),
+    ).toBe("<a/><b/>");
+
+    // validateSegments rejects null and non-string before/after.
+    for (const bad of [
+      null,
+      { before: 123, after: "", outlet: "once" },
+      { before: "", after: 123, outlet: "once" },
+    ]) {
+      await expect(composeBufferedDocument("B", meta, () => bad as never)).rejects.toThrow(TypeError);
+    }
+
+    // composeStreamingDocument awaits closeAsyncIterable(body) before rejecting.
+    let closed = false;
+    let releaseClose!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const slowBody: AsyncIterable<string> = {
+      [Symbol.asyncIterator]: () => ({
+        next: async () => ({ done: false, value: "x" }),
+        return: async () => {
+          await gate;
+          closed = true;
+          return { done: true, value: undefined };
+        },
+      }),
+    };
+    let rejected = false;
+    const failing = composeStreamingDocument(slowBody, meta, () => {
+      throw new Error("boom");
+    }).catch(() => {
+      rejected = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rejected).toBe(false);
+    expect(closed).toBe(false);
+    releaseClose();
+    await failing;
+    expect(rejected).toBe(true);
+    expect(closed).toBe(true);
+  });
 });
