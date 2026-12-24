@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-24
+
+### Security
+
+- Update `parse5` to 8.1.1 to fix a denial of service in server rendering ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84), CVE-2026-133245). Two consecutive unpaired low surrogates, such as the JSON string `"\udc00\udc00"`, made the `html` helper, `normalizeHtmlTagWhitespace()`, and the compiler's check of static `<await>` markup throw a `RangeError`. The router and the Node adapter answered with status 500, but in a custom server that does not catch the error, one request could end the process. The helper was affected when the rendered markup contained a URL or another checked attribute, or when the text itself contained a match such as `href=`. Such text now renders, and UTF-8 responses encode each unpaired surrogate as U+FFFD. The dependency range of earlier releases cannot resolve to the fixed parser, so update `tachyon-dom` itself.
+- Make new apps depend on the release that creates them. `create-tachyon-dom` and `tachyon-dom init` wrote a 0.1.x range such as `^0.1.5`, which installs 0.1.8 and the affected parser. In an app created this way, change the range to `^0.5.1` and review the changes since 0.1.8 below.
+- Reject dangerous attributes that a `rawHtml()` fragment could hide from the check of the completed markup. The previous parser treated U+212A (KELVIN SIGN) as `k` when it matched SVG end tags, and read an element that browsers render as raw `<style>` text.
+
+### Validation
+
+- Render unpaired surrogates from the packed tarball in a clean consumer, and check the dependency range of generated apps, so a release that installs an affected parser fails CI.
+
 ## [0.5.0] - 2026-11-25
 
 ### Added
