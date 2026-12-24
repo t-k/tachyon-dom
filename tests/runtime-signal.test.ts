@@ -1491,7 +1491,7 @@ describe("signal runtime", () => {
     expect(await resource.refetch()).toBeUndefined();
 
     const fetcher = vi.fn(async () => "never");
-    let disposedResource: ReturnType<typeof createResource<string>> | undefined;
+    let disposedResource: ReturnType<typeof createResource<string, string>> | undefined;
     const disposeRoot = createRoot((dispose) => {
       dispose();
       disposedResource = createResource("src", fetcher);
