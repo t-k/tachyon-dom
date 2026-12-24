@@ -253,6 +253,13 @@ describe("server html helper", () => {
     expect(String(html`<a href="/safe?value=%">safe</a>`)).toBe(`<a href="/safe?value=%">safe</a>`);
   });
 
+  it("rejects dangerous attributes that a parser unlike browsers would read as raw style text", () => {
+    // U+212A KELVIN SIGN lowercases to "k". Folding it leaves <desc> open, which turns <style> into raw text.
+    const markup = '<svg><a\u212a><desc></a\u212a><style><img src="x" onerror="alert(1)"></style>';
+
+    expect(() => html`${rawHtml(markup)}`).toThrow("Dangerous attribute");
+  });
+
   it("rejects trusted fragments that leave an HTML token or raw-text element unfinished", () => {
     expect(() => html`${rawHtml("<svg onlo")}ad="${"globalThis.xss = true"}"></svg>`).toThrow(
       "Trusted HTML fragments must end in text context",

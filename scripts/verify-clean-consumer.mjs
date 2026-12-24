@@ -62,6 +62,13 @@ if (normalizeHtmlTagWhitespace("<main  id=\\"app\\"></main>") !== '<main id="app
   throw new Error("Cross-runtime whitespace normalization failed.");
 }
 
+// Consumers resolve parse5 from the published range, not from this repository's lockfile.
+const { html } = await import("tachyon-dom/server/html");
+const unpaired = JSON.parse('"\\\\udc00\\\\udc00"');
+if (String(html\`<a href="/">\${unpaired}</a>\`) !== '<a href="/">' + unpaired + "</a>") {
+  throw new Error("Rendering text with unpaired surrogates failed.");
+}
+
 const { startLanguageServer } = await import("tachyon-dom/language-server");
 try {
   startLanguageServer();

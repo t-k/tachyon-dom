@@ -333,7 +333,8 @@ describe("benchmark provenance", () => {
       expect(result.workload.algorithms).toEqual({ baseline: "legacyMinifyHtml", candidate: "minifyHtml" });
       expect(result.workload).not.toHaveProperty("baselineRevision");
       expect(result.workload).not.toHaveProperty("candidateRevision");
-      expect(result.provenance.dependencies.parse5.version).toMatch(/^7\./);
+      const installed = JSON.parse(await readFile("node_modules/parse5/package.json", "utf8")) as { version: string };
+      expect(result.provenance.dependencies.parse5.version).toBe(installed.version);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
