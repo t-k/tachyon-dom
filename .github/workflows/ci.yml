@@ -73,8 +73,12 @@ jobs:
           use-github-cache: "false"
           use-mathlib-cache: "false"
 
+      # One process per module: leanchecker 4.36.0 can crash while it replays several (leanprover/lean4#17082).
       - working-directory: formal
-        run: lake env leanchecker TachyonDom
+        run: |
+          for file in TachyonDom/*.lean; do
+            lake env leanchecker "TachyonDom.$(basename "$file" .lean)"
+          done
 
   test:
     name: Unit tests

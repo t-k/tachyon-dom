@@ -523,7 +523,6 @@ describe("DX helpers", () => {
     expect(workflow).not.toContain("needs:");
     expect(jobBody("lean")).toContain('lake-package-directory: formal');
     expect(jobBody("lean")).toContain('build: "true"');
-    expect(jobBody("lean")).toContain("working-directory: formal\n        run: lake env leanchecker TachyonDom");
     expect(runsIn("test", "pnpm test")).toBe(true);
     expect(runsIn("browser", "pnpm test:browser")).toBe(true);
     expect(runsIn("sizes", "pnpm check:quick-example-size")).toBe(true);
@@ -533,6 +532,23 @@ describe("DX helpers", () => {
     expect(runsIn("test", "pnpm check:quick-example-size")).toBe(false);
     expect(runsIn("test", "pnpm test:browser")).toBe(false);
     expect(runsIn("sizes", "pnpm test")).toBe(false);
+  });
+
+  // `leanchecker` replays every module that starts with the given name at once, and 4.36.0 can crash while it does
+  // (leanprover/lean4#17082). The job starts one process per module file, so the root module may only import them:
+  // a declaration of its own, or a module in a subdirectory, would never be replayed.
+  it("replays every proof module through the kernel in its own process", async () => {
+    const workflow = await readFile(".github/workflows/ci.yml", "utf8");
+    const modules = (await readdir("formal/TachyonDom")).map((name) => name.replace(/\.lean$/, "")).sort();
+    const root = (await readFile("formal/TachyonDom.lean", "utf8")).trim().split("\n");
+
+    expect(workflow).toContain(`      - working-directory: formal
+        run: |
+          for file in TachyonDom/*.lean; do
+            lake env leanchecker "TachyonDom.$(basename "$file" .lean)"
+          done
+`);
+    expect(root).toEqual(modules.map((name) => `import TachyonDom.${name}`));
   });
 
   // Splitting the jobs moved each browser install next to the tests that obviously needed one, and left
