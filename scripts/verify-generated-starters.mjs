@@ -158,7 +158,12 @@ const verifyProductionHydration = async (directory) => {
   }
 };
 
-const verifyGeneratedProject = async (directory, packageTarball) => {
+const verifyGeneratedProject = async (directory, packageTarball, version) => {
+  // The tarball install below replaces the generated range, so check first that new apps start on this release.
+  const { dependencies } = JSON.parse(await readFile(path.join(directory, "package.json"), "utf8"));
+  if (dependencies["tachyon-dom"] !== `^${version}`) {
+    throw new Error(`${directory} depends on tachyon-dom ${dependencies["tachyon-dom"]} instead of ^${version}.`);
+  }
   await run("pnpm", ["add", `tachyon-dom@file:${packageTarball}`], directory);
   await run("pnpm", ["typecheck"], directory);
   await run("pnpm", ["test"], directory);
@@ -235,8 +240,8 @@ try {
   await run("pnpm", ["exec", "tachyon-dom", "init", "--out", cliProject, "--template", "basic"], harness);
   await run("pnpm", ["exec", "create-tachyon-dom", createProject, "--template", "basic"], harness);
 
-  await verifyGeneratedProject(cliProject, tachyonTarball);
-  await verifyGeneratedProject(createProject, tachyonTarball);
+  await verifyGeneratedProject(cliProject, tachyonTarball, rootPackage.version);
+  await verifyGeneratedProject(createProject, tachyonTarball, rootPackage.version);
   process.stdout.write("Verified tachyon-dom init and create-tachyon-dom generated projects.\n");
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });

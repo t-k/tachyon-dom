@@ -833,7 +833,7 @@ Template: \`${template}\`.
 ${template === "ssr" ? "\n## SSR entry\n\nThe `ssr` template includes `src/server.ts` with a small `render(path)` helper for server-side composition.\n" : ""}
 `;
 
-const starterPackageJsonSource = (): string =>
+const starterPackageJsonSource = (version: string): string =>
   `${JSON.stringify(
     {
       scripts: {
@@ -844,7 +844,7 @@ const starterPackageJsonSource = (): string =>
         typecheck: "tsc --noEmit",
       },
       dependencies: {
-        "tachyon-dom": "^0.1.5",
+        "tachyon-dom": `^${version}`,
       },
       devDependencies: {
         "@types/node": "^24.0.3",
@@ -888,6 +888,7 @@ export const createStarterFiles = async (options: Omit<CliInitOptions, "command"
   if (conflicts.length > 0 && !options.force) {
     return err(`Refusing to overwrite existing starter files:\n${conflicts.join("\n")}`);
   }
+  const version = await packageVersion();
   await mkdir(join(options.outDir, "src", "routes", "index"), { recursive: true });
   await mkdir(join(options.outDir, "src", "client"), { recursive: true });
   await mkdir(join(options.outDir, ".github", "workflows"), { recursive: true });
@@ -913,7 +914,7 @@ export const createStarterFiles = async (options: Omit<CliInitOptions, "command"
   await writeFile(join(options.outDir, ".gitignore"), starterGitignoreSource());
   await writeFile(join(options.outDir, ".github", "workflows", "ci.yml"), starterCiSource());
   await writeFile(join(options.outDir, "README.md"), starterReadmeSource(options.template));
-  await writeFile(join(options.outDir, "package.json"), starterPackageJsonSource());
+  await writeFile(join(options.outDir, "package.json"), starterPackageJsonSource(version));
   return ok(
     [
       conflicts.length > 0

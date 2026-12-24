@@ -1356,7 +1356,8 @@ export default { selected: false };
         preview: "vite preview",
         typecheck: "tsc --noEmit",
       });
-      expect(packageJson.dependencies).toHaveProperty("tachyon-dom");
+      const { version } = JSON.parse(await readFile("package.json", "utf8")) as { version: string };
+      expect(packageJson.dependencies).toEqual({ "tachyon-dom": `^${version}` });
       expect(packageJson.devDependencies).toHaveProperty("typescript");
       expect(packageJson.devDependencies).toHaveProperty("vite");
       expect(packageJson).toHaveProperty("packageManager", "pnpm@10.32.1");
